@@ -1,0 +1,18 @@
+debug*
+
+envs/
+lm-evaluation-harness/
+# outs/
+*/__pycache__/
+
+models
+logs
+wandb
+
+*jobs.sh
+outs
+outs_math/
+outs_math_old/
+lm-evaluation-harness/
+figures/
+demos/

@@ -1,0 +1,2 @@
+base_model,n,coef_IFEval,coef_Z_align,coef_interaction,r2
+mistralai/Mistral-7B-v0.1,16,-0.026257925933619593,-13.847556135845045,0.3342015767999695,0.693910445255038
