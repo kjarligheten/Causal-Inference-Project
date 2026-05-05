@@ -1,240 +1,125 @@
-# 对齐瓶颈研究日志（总日志，持续更新）
+# 对齐瓶颈研究日志
 
-这份文档是当前项目唯一日志，后续进展都写在这里。
+- 项目：`Causal-Inference-Project`
+- 研究主题：对齐因素在 LLM 能力传导中的因果瓶颈效应
+- 参考论文：*Discovering Hierarchical Latent Capabilities of Language Models via Causal Representation Learning*（OpenReview：`eOs4zaC5eA`）
 
-## 0. 代码结构
-
-主脚本：`causal-eval-main/scripts/alignment_bottleneck_analysis.py`
-
-### 0.1 模块分层
-
-- **数据层**
-  - `normalize_name(s)`: 统一模型名，提升跨表匹配率
-  - `pick_col(df, name)`: 解决 merge 后列名变化（如 `_lb`）
-  - `base_family_name(series)`: 把 `Base Model` 归并到家族级别（如 `qwen`, `meta-llama`）
-
-- **统计层**
-  - `fit_linear(y, x_cols)`: 最小二乘回归（返回系数、R2）
-  - `bootstrap_interaction(...)`: 普通 bootstrap，评估交互项稳定性
-  - `stratified_bootstrap_interaction(...)`: 分层 bootstrap（按 `base_family`），降低样本构成偏移
-  - `mic_proxy_score(...)`: MIC 工程化近似（快速量化“结构失配”）
-
-- **主流程层**
-  1. 读表并合并；
-  2. 构建 `safety_index`（主代理）与 `safety_index_multi`（对照）；
-  3. ICA 提取 `Z_align`；
-  4. 三组回归；
-  5. 普通 + 分层 bootstrap；
-  6. base model / base family 分组；
-  7. MIC proxy 计算；
-  8. 导出结果 `.csv` 和摘要 `.md`。
-
----
-
-## 1. 关键概念
-
-### 1.1 HCA（论文主线）
-
-可以把 HCA 理解成：  
-“不是看某个考试分数高不高，而是看背后几个核心能力是怎么互相带动的。”
-
-论文发现：能力是有层级关系的，不是完全并列。
-
-### 1.2 `Z_align`（我们新增）
-
-`Z_align` 是“对齐/安全倾向”的潜在因子。  
-简单说，它不是某一个安全分数，而是从多个指标里抽出来的一种“综合倾向”。
-
-### 1.3 交互项 `IFEval:Z_align`
-
-这是这项研究最核心的一项参数。  
-它回答的问题是：
-
-- `IFEval` 提升时，对 `MATH` 的帮助会不会因为 `Z_align` 水平不同而改变？
-
-如果交互项是负的，直观理解就是：  
-“对齐倾向越强，指令能力转化成数学能力的效率越低一点。”
-
-### 1.4 MIC（Maximum Inconsistency）
-
-论文里的 MIC 本质上是在问：  
-“你现在这个结构假设，和真实跨域结构到底有多不一致？”
-
-通俗比喻：  
-你有一张地铁线路图（结构假设），MIC 就像“这张图和真实地铁运行的错位程度”。
-
-### 1.5 MIC proxy（我们当前用的工程化近似）
-
-因为论文里严格 MIC 计算更复杂，我们先用一个可跑的近似：
-
-- 比较“没有对齐因子”的模型 vs “加入对齐因子与交互项”的模型；
-- 看误差降了多少（`rel_rmse_drop`）和解释力涨了多少（`r2_gain`）；
-- 合成 `mic_proxy`。
-
-它不是论文严格 MIC 的替代品，但很适合作为现阶段协作研究的“早期体温计”。
-
----
-
-## 2. 我们在研究什么（项目目标）
-
-一句话：  
-我们在检验“对齐是否会对能力传导形成瓶颈”。
-
-形式化一点：
+## 1. 研究目标
+我们检验潜在对齐因子（`Z_align`）是否会负向调节“指令遵循到数学推理”的能力传导：
 
 - 主链路：`IFEval -> MATH`
 - 调节因子：`Z_align`
-- 核心检验：`IFEval:Z_align` 的符号、稳定性、分组一致性。
+- 核心假设：对齐倾向越强，传导效率可能越低（即 `IFEval:Z_align` 为负）。
 
----
+## 2. 数据与变量
+### 2.1 数据来源
+- Leaderboard 性能表（仓库内 Open LLM Leaderboard 衍生表）
+- 安全性表（`safety.csv` 及相关合并安全特征）
+- 规模/预训练元数据表（`open_llm_leaderboard_with_tokens.csv`）
 
-## 3. 论文原文总结（和我们工作强关联部分）
+### 2.2 分析样本
+- 最终匹配样本量：`n = 496`
 
-论文：`Discovering Hierarchical Latent Capabilities of Language Models via Causal Representation Learning`
+### 2.3 核心变量
+- 因变量：`MATH Lvl 5`
+- 主要自变量：`IFEval`
+- 潜在调节变量：`Z_align`（ICA 提取）
+- 控制变量（：模型参数规模、预训练 token、merge 标记、generation、base family 效应、缺失指示变量。
 
-我们吸收的重点：
+## 3. 已执行实验流程
+1. Stage1：基线瓶颈分析（潜因子 + 交互回归）
+2. Stage2：加入控制变量并做稳健性检验（bootstrap/permutation）
+3. Stage3：MIC-like 结构失配诊断（Definition 2 思路的工程化实现）
+4. 异质性诊断：
+   - 规格扫描（specification scan）
+   - 家族留一法（LOFO）
+   - 显式家族交互模型（family-level interaction）
 
-- 用公开观测数据也能做能力结构分析；
-- 需要控制基座模型混杂；
-- 要看“能力之间怎么传导”，而不只是单一 benchmark；
-- 要有结构不一致性的衡量（MIC 思路）。
+## 4. Stage1 结果（基线）
+- 交互项（`IFEval:Z_align`）：`-0.01224`
+- Bootstrap（2000次）：
+  - 均值：`-0.01046`
+  - 95% CI：`[-0.05933, 0.04568]`
+  - `P(coef<0) = 0.6645`
+- 分层 Bootstrap（2000次，按家族）：
+  - 均值：`-0.00987`
+  - 95% CI：`[-0.05695, 0.04159]`
+  - `P(coef<0) = 0.6735`
+- MIC proxy（工程近似）：
+  - `mic_proxy = 0.08825`
+  - `rel_rmse_drop = 0.03483`
+  - `r2_gain = 0.05342`
 
----
+解释：基线下存在负向趋势，但强度较弱。
 
-## 4. 每一步怎么对应论文、我们做了哪些创新
+## 5. Stage2 结果（控制模型 + 高强度重采样）
+### 5.1 全样本控制模型
+模型形式：`MATH ~ IFEval + Z_align + IFEval:Z_align + controls`
 
-### Step A：可复现数据对齐
+- 不加控制时交互项：`-0.01224`，HC3 p=`0.6613`
+- 加控制后交互项：`-0.03335`，HC3 p=`0.1571`
 
-- 对应论文：观测数据建模前先做规范化和对齐
-- 我们做了：
-  - leaderboard + safety 合并
-  - 模型名清洗与匹配
-  - 形成 `analysis_dataset.csv`
-- 创新点：把“安全维度”明确并入能力分析框架
+### 5.2 高强度稳健性（5000）
+- Bootstrap（5000次，with-controls）：
+  - 均值：`-0.03270`
+  - 95% CI：`[-0.07471, 0.01538]`
+  - `P(coef<0) = 0.9214`
+- Permutation（5000次，with-controls）：
+  - 左尾 p：`0.0576`
+  - 双尾 p：`0.1130`
 
-### Step B：潜在对齐因子识别
+解释：方向稳定为负且控制后更强，但全样本严格显著性仍略高于 0.05。
 
-- 对应论文：潜变量分解（ICA/因子思路）
-- 我们做了：
-  - ICA 提取成分
-  - 与安全代理相关性最高成分定义为 `Z_align`
-- 创新点：把“对齐税”从概念变成可计算变量
+## 6. Stage2 规格扫描
+在多个过滤规格（S0-S4）下进行重复估计。
 
-### Step C：能力传导瓶颈检验
+关键结论：
+- 加控制后交互项在所有规格中均为负。
+- 系数大致范围：`-0.0357` 到 `-0.0517`
+- HC3 p 值大致范围：`0.1220` 到 `0.1757`
 
-- 对应论文：能力结构关系建模
-- 我们做了：
-  - `MATH ~ IFEval`
-  - `MATH ~ IFEval + Z_align`
-  - `MATH ~ IFEval + Z_align + IFEval:Z_align`
-- 创新点：用交互项直接检验“传导效率是否被对齐调节”
+解释：符号稳健性较好，但显著性仍为中等水平。
 
-### Step D：稳健性与异质性
+## 7. Stage3 MIC-like 结构失配
+基于 inexact-SCM 直觉的家族级 MIC-like 诊断：
 
-- 对应论文：结构关系需跨群体稳定
-- 我们做了：
-  - 普通 bootstrap
-  - 分层 bootstrap（按 `base_family`）
-  - 家族分组分析
-- 创新点：同时检查“方向稳定性”和“家族差异”
+- `n_groups_used = 8`
+- `mic_like_mean = 0.2494`
+- `mic_like_weighted_mean = 0.2460`
+- `mic_like_max = 0.4253`
+- 与家族交互系数相关性：`-0.1128`（线性相关较弱）
 
-### Step E：MIC 工程化近似
+此外已执行 `min_group_n` 与 `n_components` 敏感性扫描；在合理分组规模下主方向稳定，分组过少时会不稳定。
 
-- 对应论文：不一致性度量
-- 我们做了：
-  - `mic_proxy` + 家族级 proxy
-- 创新点：在严格 MIC 前，先提供可运行、可解释、可追踪的中间指标
+## 8. 异质性诊断（关键部分）
+### 8.1 LOFO（家族留一法）
+代表性结果：
+- 全部家族：交互项 `-0.03335`
+- 去掉 `qwen2.5`：交互项变为 `+0.01342`（符号翻转）
+- 去掉 `llama-3.1`：交互项 `-0.05290`，HC3 p=`0.0185`
+- 去掉 `qwen2`：交互项 `-0.04224`，HC3 p=`0.0699`
 
----
+解释：池化结果高度依赖家族构成。
 
-## 5. 结果文件地图（位置 + 用途）
+### 8.2 显式家族交互模型
+基线家族：`qwen2.5`
 
-目录：`causal-eval-main/results/alignment_bottleneck/`
+关键家族总效应：
+- `qwen2.5`：总交互 `-0.1046`，p=`2.9e-06`
+- `phi-3`：总交互 `-0.1374`，p=`0.0124`
+- `llama-3.1`：总交互 `+0.0995`，p=`0.0123`
 
-- `analysis_dataset.csv`: 清洗后的样本快照
-- `alignment_bottleneck_metrics.csv`: 全部核心指标总表
-- `bootstrap_interaction_summary.csv`: 普通 bootstrap 结果
-- `bootstrap_interaction_summary_stratified.csv`: 分层 bootstrap 结果
-- `by_base_model_interaction.csv`: 按基座模型分组
-- `by_base_family_interaction.csv`: 按基座家族分组
-- `mic_proxy_metrics.csv`: 全样本 MIC proxy
-- `mic_proxy_by_base_family.csv`: 家族级 MIC proxy
-- `alignment_bottleneck_report.md`: 快速摘要报告
-- `StudyPlan_polished_zh.md`: 当前研究计划版本
+解释：不同家族方向相反，解释了全样本“接近显著但不稳定”的现象。
 
----
+## 9. 本轮实验最终结论
+1. `Z_align` 可以被稳定识别，并用于能力因果建模。
+2. 全样本池化模型显示稳定负向趋势，且在加入控制变量后增强。
+3. 更稳健的核心结论是**家族条件化异质性**：
+   - 部分家族（如 `qwen2.5`, `phi-3`）呈显著负向瓶颈；
+   - 部分家族（如 `llama-3.1`）呈显著正向效应。
+4. 因此，“对齐税”更应描述为**家族条件化因果瓶颈效应**，而非统一全局惩罚。
 
-## 6. 最新实验结果
-
-### 6.1 主回归
-
-- 样本：`n=496`
-- 交互项：`m3_coef_interaction = -0.0122`（负向）
-
-### 6.2 普通 bootstrap（2000 次）
-
-- 均值：`-0.0105`
-- 95% CI：`[-0.0593, 0.0457]`
-- `P(交互项<0) = 0.6645`
-
-### 6.3 分层 bootstrap（2000 次，按 `base_family`）
-
-- 均值：`-0.0099`
-- 95% CI：`[-0.0570, 0.0416]`
-- `P(交互项<0) = 0.6735`
-
-### 6.4 MIC proxy
-
-- `mic_proxy = 0.0882`
-- `rel_rmse_drop = 0.0348`
-- `r2_gain = 0.0534`
-
----
-
-## 7. 怎么理解这些结果（通俗 + 严谨）
-
-- **方向上**：普通和分层 bootstrap 都偏向负向，说明“瓶颈趋势”并不是一次偶然波动。
-- **强度上**：置信区间仍跨 0，暂时不能说“强显著”。
-- **结构上**：加入对齐因子后拟合明显变好，说明它确实解释了一部分原本解释不了的变化。
-- **异质性上**：家族差异仍明显，提示效应可能受训练路线/家族特征调节。
-
-当前最稳妥结论：  
-**有负向趋势证据，但还不够强，需要加入更多控制变量和更接近论文 MIC 的指标来继续确认。**
-
----
-
-## 8. 局限与边界
-
-- MIC proxy 不是论文严格 MIC；
-- 数据是观测数据，不是干预实验；
-- 安全代理存在测量噪声；
-- 交互项量级较小，对建模设定敏感。
-
----
-
-## 9. 下一步研究计划（已开始执行）
-
-### P1（进行中）
-
-- 已完成：`2000+` 普通 bootstrap
-- 已完成：`2000+` 分层 bootstrap
-- 下一步：比较不同 bootstrap 次数（2000/5000）是否收敛
-
-### P2（下一阶段）
-
-- 引入 `tables/open_llm_leaderboard_with_tokens.csv`
-- 增加参数规模 / token / merge 等控制项
-- 复跑并对比交互项是否稳定
-
-### P3（并行准备）
-
-- 基于 `scripts/utils_full.py` 推进更接近论文 Definition 2 的 MIC 计算
-
----
-
-## 10. 实时更新记录
-
-- 已完成：日志结构重排（代码结构前置）；
-- 已完成：MIC 等核心概念的通俗解释；
-- 已完成：2000 次普通 + 2000 次分层 bootstrap；
-- 已完成：结果与结论同步更新到日志与结果文件。
+## 10. 局限性
+- 使用观测数据，非随机干预实验。
+- MIC 为工程近似实现，非严格定理级计算。
+- 部分家族样本规模仍偏小。
