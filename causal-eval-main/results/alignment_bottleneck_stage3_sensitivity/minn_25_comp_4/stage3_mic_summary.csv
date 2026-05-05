@@ -1,0 +1,8 @@
+metric,value
+n_groups_used,5.0
+mic_like_max,0.3823801562978716
+mic_like_mean,0.32936433126104064
+mic_like_weighted_mean,0.32526130342695875
+corr_mic_like_vs_group_interaction_coef,0.8601838860249704
+n_components,4.0
+min_group_n,25.0
